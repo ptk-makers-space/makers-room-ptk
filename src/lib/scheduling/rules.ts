@@ -2,15 +2,14 @@ import {
   addMinutes,
   durationMinutes,
   getZonedParts,
-  hoursBetween,
   intervalsOverlap,
   isAlignedToGranularity,
   overnightMinutes,
   startsInPrimeTime,
   startsInWorkingDaytime,
-  workingDaytimeMinutes,
   type Interval,
 } from './time';
+import { funBudgetMinutes } from './usage';
 import type {
   BookingContext,
   BookingDecision,
@@ -73,12 +72,11 @@ function isWithinBuffer(
 
 /**
  * Describe the requested slot: how long it is, how much of it lands overnight,
- * and whether it falls inside the open (free-for-all) window.
+ * and what it would cost from the monthly fun budget.
  */
 export function classifySlot(
   request: Pick<BookingRequest, 'startsAt' | 'endsAt'>,
   policy: SchedulingPolicy,
-  now: Date,
 ): SlotClassification {
   const interval = { start: request.startsAt, end: request.endsAt };
   const total = durationMinutes(interval);
@@ -87,7 +85,6 @@ export function classifySlot(
       ? overnightMinutes(interval, policy.overnightStartHour, policy.overnightEndHour, policy.timeZone)
       : 0;
   const ratio = total > 0 ? overnight / total : 0;
-  const leadTimeHours = hoursBetween(now, request.startsAt);
 
   return {
     durationMinutes: total,
@@ -101,16 +98,7 @@ export function classifySlot(
       policy.primeTimeEndHour,
       policy.timeZone,
     ),
-    workingDaytimeMinutes:
-      total > 0
-        ? workingDaytimeMinutes(
-            interval,
-            policy.primeTimeStartHour,
-            policy.primeTimeEndHour,
-            policy.workingDays,
-            policy.timeZone,
-          )
-        : 0,
+    funBudgetMinutes: funBudgetMinutes(interval, policy),
     isWorkingDaytime: startsInWorkingDaytime(
       request.startsAt,
       policy.primeTimeStartHour,
@@ -118,8 +106,6 @@ export function classifySlot(
       policy.workingDays,
       policy.timeZone,
     ),
-    leadTimeHours,
-    isOpenBooking: leadTimeHours <= policy.openBookingHours,
   };
 }
 
@@ -137,13 +123,21 @@ export function evaluateBooking(
   const violations: RuleViolation[] = [];
   const warnings: RuleViolation[] = [];
 
-  const classification = classifySlot(request, policy, now);
-  const { durationMinutes: minutes, isOpenBooking } = classification;
+  const classification = classifySlot(request, policy);
+  const { durationMinutes: minutes } = classification;
 
   // --- Member eligibility -------------------------------------------------
   if (profile.isBlocked) {
     violations.push(
       error('member_blocked', 'Your account is suspended. Contact a makerspace admin.'),
+    );
+  }
+  if (!profile.intelVerified) {
+    violations.push(
+      error(
+        'intel_email_unverified',
+        'Confirm your Intel email address before booking a print.',
+      ),
     );
   }
   if (!profile.email) {
@@ -190,7 +184,7 @@ export function evaluateBooking(
 
   // --- Print length -------------------------------------------------------
   // There is no cap on how long a print may be: a long job is simply nudged
-  // towards the night, where it also costs nothing from the daytime quotas.
+  // towards the night, when nobody is waiting for the machine.
   if (minutes > 0 && classification.isLongPrint) {
     if (classification.isOvernight) {
       warnings.push(
@@ -205,7 +199,7 @@ export function evaluateBooking(
           'consider_overnight',
           `This print runs for ${formatMinutes(
             minutes,
-          )}. Prints over ${formatMinutes(policy.longPrintThresholdMinutes)} are best started in the overnight window (${policy.overnightStartHour}:00–${policy.overnightEndHour}:00): the machine is free anyway, and night hours do not use your daytime quota, so your working-week print stays available.`,
+          )}. Prints over ${formatMinutes(policy.longPrintThresholdMinutes)} are best started in the overnight window (${policy.overnightStartHour}:00–${policy.overnightEndHour}:00), when the machine is free anyway.`,
         ),
       );
     }
@@ -225,72 +219,53 @@ export function evaluateBooking(
   }
 
   // --- Quota limits -------------------------------------------------------
-  // Overnight fun prints have their own monthly cap, which only lifts much
-  // closer to the start than the general open window.
-  const nightCapApplies =
-    request.priority === 'fun' &&
-    classification.isOvernight &&
-    classification.leadTimeHours > policy.overnightOpenBookingHours;
-  if (nightCapApplies && usage.monthOvernightPrints >= policy.maxOvernightPrintsPerMonth) {
+  // These apply however close to the start a slot is booked: an empty slot
+  // is never a reason to go past a limit.
+  if (usage.activeReservations >= policy.maxActiveReservations) {
     violations.push(
       error(
-        'monthly_night_cap',
-        `Overnight fun prints are limited to ${policy.maxOvernightPrintsPerMonth} per month and you already have ${usage.monthOvernightPrints}. A free night slot opens to everyone ${policy.overnightOpenBookingHours}h before it starts.`,
+        'too_many_active',
+        `You already hold ${usage.activeReservations} upcoming prints; the limit is ${policy.maxActiveReservations}.`,
       ),
     );
   }
 
-  // Inside the open window every free slot is fair game, so these are skipped.
-  if (isOpenBooking) {
-    if (!nightCapApplies) {
-      warnings.push(
-        warn(
-          'open_booking',
-          `This slot starts within ${policy.openBookingHours}h, so it is open to any member regardless of quota.`,
-        ),
-      );
-    }
-  } else {
-    if (usage.activeReservations >= policy.maxActiveReservations) {
+  // Work and urgent prints are unlimited; only fun prints are rationed.
+  if (request.priority === 'fun') {
+    if (
+      classification.isOvernight &&
+      usage.monthOvernightPrints >= policy.maxOvernightPrintsPerMonth
+    ) {
       violations.push(
         error(
-          'too_many_active',
-          `You already hold ${usage.activeReservations} upcoming prints; the limit is ${policy.maxActiveReservations}.`,
+          'monthly_night_cap',
+          `Overnight fun prints are limited to ${policy.maxOvernightPrintsPerMonth} per month and you already have ${usage.monthOvernightPrints}.`,
         ),
       );
     }
 
-    // Working-week and monthly budgets only charge for daytime Sun-Thu use:
-    // nights and weekends stay free so the machines keep running. Work and
-    // urgent prints are unlimited and never subject to these caps — only
-    // fun prints are rationed.
     if (
-      request.priority === 'fun' &&
       classification.isWorkingDaytime &&
       usage.workingWeekReservations >= policy.maxPrintsPerWorkingWeek
     ) {
       violations.push(
         error(
           'working_week_print_cap',
-          `Daytime prints are limited to ${policy.maxPrintsPerWorkingWeek} per working week (Sun–Thu) and you already have ${usage.workingWeekReservations} this week. Nights and weekends do not count — book one of those instead.`,
+          `Daytime fun prints are limited to ${policy.maxPrintsPerWorkingWeek} per working week (Sun–Thu) and you already have ${usage.workingWeekReservations} this week.`,
         ),
       );
     }
 
-    const monthMinutes = classification.workingDaytimeMinutes;
-    if (
-      request.priority === 'fun' &&
-      monthMinutes > 0 &&
-      usage.monthWorkingMinutes + monthMinutes > policy.monthlyWorkingMinutesCap
-    ) {
+    const charged = classification.funBudgetMinutes;
+    if (charged > 0 && usage.monthFunMinutes + charged > policy.monthlyFunMinutesCap) {
       violations.push(
         error(
           'monthly_cap',
           `This would put you at ${formatMinutes(
-            usage.monthWorkingMinutes + monthMinutes,
-          )} of working-hours printing this month; the limit is ${formatMinutes(
-            policy.monthlyWorkingMinutesCap,
-          )}. Nights and weekends do not count towards it.`,
+            usage.monthFunMinutes + charged,
+          )} of fun printing this month; the limit is ${formatMinutes(
+            policy.monthlyFunMinutesCap,
+          )}. Every hour counts, including evenings and weekends; only the night hours of your monthly overnight print are free.`,
         ),
       );
     }

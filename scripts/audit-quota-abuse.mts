@@ -1,18 +1,18 @@
-// Read-only audit: finds members whose real daytime fun-print usage exceeded the quotas.
-// Run: node --experimental-strip-types --env-file=.env.local scripts/audit-quota-abuse.ts
+// Read-only audit: finds members whose real fun-print usage exceeded the quotas,
+// and shows who is using the unlimited work category.
+// Run: npx tsx --env-file=.env.local scripts/audit-quota-abuse.mts
 import { createClient } from '@supabase/supabase-js';
 import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 
 import { resolvePolicy } from '../src/lib/scheduling/policy.ts';
 import {
   startsInWorkingDaytime,
-  workingDaytimeMinutes,
   zonedStartOfMonth,
   zonedStartOfNextMonth,
   zonedStartOfWeek,
   getZonedParts,
 } from '../src/lib/scheduling/time.ts';
-
+import { funBudgetMinutes, isOvernightPrint } from '../src/lib/scheduling/usage.ts';
 
 if (process.env.HTTP_PROXY || process.env.HTTPS_PROXY) setGlobalDispatcher(new EnvHttpProxyAgent());
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untyped rows from a one-off audit
@@ -37,11 +37,10 @@ const now = new Date();
 const { data: policyRow } = await db.from('policy_settings').select('policy').maybeSingle();
 const policy = resolvePolicy(policyRow?.policy ?? null);
 const tz = policy.timeZone;
-const openMs = policy.openBookingHours * 3600_000;
 
 const [profiles, reservations, events, participants] = await Promise.all([
   fetchAll('profiles', 'id, email, full_name, phone, role'),
-  fetchAll('reservations', 'id, user_id, priority, status, starts_at, ends_at, created_at, title'),
+  fetchAll('reservations', 'id, user_id, priority, status, starts_at, ends_at, title'),
   fetchAll('reservation_events', 'reservation_id, actor_id, event_type, payload, created_at'),
   fetchAll('reservation_participants', 'reservation_id, user_id'),
 ]);
@@ -60,18 +59,17 @@ for (const e of events) {
 interface Ran {
   id: string;
   userId: string;
+  priority: string;
   start: Date;
   end: Date;
-  openBooking: boolean;
   cancelledAfterStart: boolean;
   plannedEnd: Date;
   title: string;
 }
 
-// Interval each fun print actually occupied a printer, including prints cancelled after they began.
+// Interval each print actually occupied a printer, including prints cancelled after they began.
 const ran: Ran[] = [];
 for (const r of reservations) {
-  if (r.priority !== 'fun') continue;
   const start = new Date(r.starts_at);
   const plannedEnd = new Date(r.ends_at);
   let end: Date | null = null;
@@ -94,108 +92,109 @@ for (const r of reservations) {
   ran.push({
     id: r.id,
     userId: r.user_id,
+    priority: r.priority,
     start,
     end,
     plannedEnd,
-    openBooking: start.getTime() - new Date(r.created_at).getTime() <= openMs,
     cancelledAfterStart,
     title: r.title,
   });
 }
 
-const daytime = (start: Date, end: Date) =>
-  workingDaytimeMinutes({ start, end }, policy.primeTimeStartHour, policy.primeTimeEndHour, policy.workingDays, tz);
+const funRan = ran.filter((r) => r.priority === 'fun');
 
 const monthKey = (d: Date) => {
   const p = getZonedParts(d, tz);
   return `${p.year}-${String(p.month).padStart(2, '0')}`;
 };
 
-// Split a print's daytime minutes across the months it touches.
-function daytimeByMonth(start: Date, end: Date): Map<string, number> {
+// Split a print across the months it touches; `minutes` decides what counts in each.
+function byMonth(start: Date, end: Date, minutes: (month: { start: Date; end: Date }) => number) {
   const result = new Map<string, number>();
   let cursor = zonedStartOfMonth(start, tz);
   while (cursor < end) {
     const next = zonedStartOfNextMonth(cursor, tz);
-    const s = start > cursor ? start : cursor;
-    const e = end < next ? end : next;
-    if (e > s) {
-      const m = daytime(s, e);
-      if (m > 0) result.set(monthKey(cursor), (result.get(monthKey(cursor)) ?? 0) + m);
-    }
+    const m = minutes({ start: cursor, end: next });
+    if (m > 0) result.set(monthKey(cursor), (result.get(monthKey(cursor)) ?? 0) + m);
     cursor = next;
   }
   return result;
 }
+const chargedByMonth = (start: Date, end: Date) =>
+  byMonth(start, end, (month) => funBudgetMinutes({ start, end }, policy, month));
 
 interface MonthStats {
   total: number;
-  quotaBound: number;
+  nights: number;
   viaCancel: number;
   cancelCount: number;
   joined: number;
 }
 const stats = new Map<string, Map<string, MonthStats>>();
 const bucket = (userId: string, month: string) => {
-  let byMonth = stats.get(userId);
-  if (!byMonth) stats.set(userId, (byMonth = new Map()));
-  let s = byMonth.get(month);
-  if (!s) byMonth.set(month, (s = { total: 0, quotaBound: 0, viaCancel: 0, cancelCount: 0, joined: 0 }));
+  let months = stats.get(userId);
+  if (!months) stats.set(userId, (months = new Map()));
+  let s = months.get(month);
+  if (!s) months.set(month, (s = { total: 0, nights: 0, viaCancel: 0, cancelCount: 0, joined: 0 }));
   return s;
 };
 
 const weekly = new Map<string, Ran[]>();
-const ranById = new Map(ran.map((r) => [r.id, r]));
+const ranById = new Map(funRan.map((r) => [r.id, r]));
 
-for (const r of ran) {
-  for (const [month, minutes] of daytimeByMonth(r.start, r.end)) {
+for (const r of funRan) {
+  for (const [month, minutes] of chargedByMonth(r.start, r.end)) {
     const s = bucket(r.userId, month);
     s.total += minutes;
-    if (!r.openBooking) s.quotaBound += minutes;
     if (r.cancelledAfterStart) {
       s.viaCancel += minutes;
       s.cancelCount += 1;
     }
   }
+  if (isOvernightPrint({ start: r.start, end: r.plannedEnd }, policy)) {
+    bucket(r.userId, monthKey(r.start)).nights += 1;
+  }
   const startsDaytime = startsInWorkingDaytime(
     r.start, policy.primeTimeStartHour, policy.primeTimeEndHour, policy.workingDays, tz,
   );
-  if (startsDaytime && !r.openBooking) {
+  if (startsDaytime) {
     const k = `${r.userId}|${zonedStartOfWeek(r.start, tz).toISOString()}`;
     weekly.set(k, [...(weekly.get(k) ?? []), r]);
   }
 }
 
-// Daytime minutes of other members' fun prints this member joined.
+// Budget minutes of other members' fun prints this member joined.
 const sharedPairs = new Map<string, number>();
 for (const p of participants) {
   const r = ranById.get(p.reservation_id);
   if (!r || r.userId === p.user_id) continue;
-  for (const [month, minutes] of daytimeByMonth(r.start, r.end)) {
+  for (const [month, minutes] of chargedByMonth(r.start, r.end)) {
     bucket(p.user_id, month).joined += minutes;
   }
   const pair = `${r.userId}|${p.user_id}`;
   sharedPairs.set(pair, (sharedPairs.get(pair) ?? 0) + 1);
 }
 
-const cap = policy.monthlyWorkingMinutesCap;
+const cap = policy.monthlyFunMinutesCap;
+const nightCap = policy.maxOvernightPrintsPerMonth;
 const h = (m: number) => (m / 60).toFixed(1);
 
-console.log(`Policy: ${cap / 60}h fun daytime/month, ${policy.maxPrintsPerWorkingWeek} daytime fun print/week, ` +
-  `working hours ${policy.primeTimeStartHour}:00-${policy.primeTimeEndHour}:00 days ${policy.workingDays.join(',')} (${tz}), ` +
-  `open-booking waiver ${policy.openBookingHours}h`);
+console.log(`Policy: ${cap / 60}h of fun printing/month (every hour counts except the night of an overnight print), ` +
+  `${nightCap} overnight fun print(s)/month, ${policy.maxPrintsPerWorkingWeek} daytime fun print/week, ` +
+  `working hours ${policy.primeTimeStartHour}:00-${policy.primeTimeEndHour}:00 days ${policy.workingDays.join(',')}, ` +
+  `night window ${policy.overnightStartHour}:00-${policy.overnightEndHour}:00 (${tz})`);
 
-console.log('\n=== 1. Monthly daytime fun-print time over the cap (actual run time) ===');
+console.log('\n=== 1. Months over the fun budget or the overnight limit (actual run time) ===');
 const overCap: Row[] = [];
-for (const [userId, byMonth] of stats) {
-  for (const [month, s] of byMonth) {
-    if (s.total > cap || s.quotaBound > cap || s.total + s.joined > cap) {
+for (const [userId, months] of stats) {
+  for (const [month, s] of months) {
+    if (s.total > cap || s.nights > nightCap || s.total + s.joined > cap) {
       overCap.push({
         member: label(userId),
         month,
-        totalH: h(s.total),
-        quotaBoundH: h(s.quotaBound),
+        budgetH: h(s.total),
         overByH: h(Math.max(0, s.total - cap)),
+        nightPrints: s.nights,
         cancelledAfterStart: s.cancelCount,
         viaCancelH: h(s.viaCancel),
         joinedOthersH: h(s.joined),
@@ -204,11 +203,11 @@ for (const [userId, byMonth] of stats) {
     }
   }
 }
-overCap.sort((a, b) => Number(b.ownPlusJoinedH) - Number(a.ownPlusJoinedH));
+overCap.sort((a, b) => b.month.localeCompare(a.month) || Number(b.ownPlusJoinedH) - Number(a.ownPlusJoinedH));
 console.table(overCap);
 
 console.log('\n=== 2. Prints cancelled AFTER they started (frees quota for a print that already ran) ===');
-const cancels = ran
+const cancels = funRan
   .filter((r) => r.cancelledAfterStart)
   .map((r) => ({
     member: label(r.userId),
@@ -216,12 +215,12 @@ const cancels = ran
     start: r.start.toISOString(),
     plannedEnd: r.plannedEnd.toISOString(),
     cancelledAt: r.end.toISOString(),
-    daytimeMinRan: Math.round(daytime(r.start, r.end)),
+    budgetMinRan: Math.round(funBudgetMinutes({ start: r.start, end: r.end }, policy)),
   }))
   .sort((a, b) => a.member.localeCompare(b.member));
 console.table(cancels);
 
-console.log(`\n=== 3. Weeks with more than ${policy.maxPrintsPerWorkingWeek} quota-bound daytime fun print(s) ===`);
+console.log(`\n=== 3. Weeks with more than ${policy.maxPrintsPerWorkingWeek} daytime fun print(s) ===`);
 const weekViolations: Row[] = [];
 for (const [k, list] of weekly) {
   if (list.length <= policy.maxPrintsPerWorkingWeek) continue;
@@ -233,6 +232,7 @@ for (const [k, list] of weekly) {
     cancelledAfterStart: list.filter((r) => r.cancelledAfterStart).length,
   });
 }
+weekViolations.sort((a, b) => b.weekOf.localeCompare(a.weekOf));
 console.table(weekViolations);
 
 console.log('\n=== 4. Possible proxy accounts (member repeatedly joins another member\'s fun prints) ===');
@@ -279,3 +279,35 @@ const dupes = [...groups]
     };
   });
 console.table(dupes);
+
+// Work and urgent prints are unlimited, so labelling a personal print as work skips the budget.
+console.log('\n=== 6. Work and urgent hours by member (unlimited: check the titles are really work) ===');
+const work = new Map<string, { minutes: number; titles: Set<string> }>();
+for (const r of ran) {
+  if (r.priority === 'fun') continue;
+  const overlap = (month: { start: Date; end: Date }) =>
+    Math.max(
+      0,
+      Math.min(r.end.getTime(), month.end.getTime()) - Math.max(r.start.getTime(), month.start.getTime()),
+    ) / 60_000;
+  for (const [month, minutes] of byMonth(r.start, r.end, overlap)) {
+    const k = `${r.userId}|${month}`;
+    const entry = work.get(k) ?? { minutes: 0, titles: new Set<string>() };
+    entry.minutes += minutes;
+    entry.titles.add(r.title);
+    work.set(k, entry);
+  }
+}
+console.table(
+  [...work]
+    .map(([k, entry]) => {
+      const [userId, month] = k.split('|');
+      return {
+        member: `${label(userId)}${profileById.get(userId)?.role === 'admin' ? ' [admin]' : ''}`,
+        month,
+        workH: h(entry.minutes),
+        titles: [...entry.titles].slice(0, 5).join(', '),
+      };
+    })
+    .sort((a, b) => b.month.localeCompare(a.month) || Number(b.workH) - Number(a.workH)),
+);

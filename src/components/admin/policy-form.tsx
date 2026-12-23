@@ -22,32 +22,18 @@ const SECTIONS: { title: string; fields: NumberField[] }[] = [
   {
     title: 'Quotas',
     fields: [
-      { key: 'maxPrintsPerWorkingWeek', label: 'Daytime prints per working week', min: 0, max: 20 },
       {
-        key: 'monthlyWorkingMinutesCap',
-        label: 'Monthly working-hours cap',
-        hint: 'hours',
+        key: 'monthlyFunMinutesCap',
+        label: 'Monthly fun-print budget',
+        hint: 'hours, every hour counts',
         hours: true,
         min: 0,
         max: 200,
         step: 0.5,
       },
-      { key: 'maxActiveReservations', label: 'Upcoming bookings held at once', min: 1, max: 50 },
-      {
-        key: 'openBookingHours',
-        label: 'Quotas waived this close to start',
-        hint: 'hours',
-        min: 1,
-        max: 168,
-      },
       { key: 'maxOvernightPrintsPerMonth', label: 'Overnight fun prints per month', min: 0, max: 31 },
-      {
-        key: 'overnightOpenBookingHours',
-        label: 'Night limit waived this close to start',
-        hint: 'hours',
-        min: 0,
-        max: 168,
-      },
+      { key: 'maxPrintsPerWorkingWeek', label: 'Daytime fun prints per working week', min: 0, max: 20 },
+      { key: 'maxActiveReservations', label: 'Upcoming bookings held at once', min: 1, max: 50 },
       {
         key: 'lateCancelHours',
         label: 'Late-cancel penalty window',

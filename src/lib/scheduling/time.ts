@@ -216,11 +216,8 @@ export function startsInPrimeTime(
 }
 
 /**
- * True when the slot starts during working hours on a working day.
- *
- * Nights and weekends are deliberately outside this window: they are the cheap
- * capacity the queue wants to push long jobs towards, so they do not count
- * against the working-week quotas.
+ * True when the slot starts during working hours on a working day. Only these
+ * prints count against the working-week print cap.
  */
 export function startsInWorkingDaytime(
   date: Date,
@@ -233,46 +230,6 @@ export function startsInWorkingDaytime(
     workingDays.includes(zonedWeekday(date, timeZone)) &&
     startsInPrimeTime(date, startHour, endHour, timeZone)
   );
-}
-
-/**
- * How many minutes of `interval` fall inside working hours on a working day.
- *
- * Unlike `startsInWorkingDaytime` this measures overlap, so a print that spills
- * out of the afternoon only spends its daytime portion of the monthly budget.
- */
-export function workingDaytimeMinutes(
-  interval: Interval,
-  startHour: number,
-  endHour: number,
-  workingDays: readonly number[],
-  timeZone: string,
-): number {
-  const total = durationMinutes(interval);
-  if (total <= 0 || startHour >= endHour || workingDays.length === 0) return 0;
-
-  const first = getZonedParts(interval.start, timeZone);
-  const spanDays = Math.ceil(total / (60 * 24)) + 1;
-  let sum = 0;
-
-  for (let offset = -1; offset <= spanDays; offset += 1) {
-    const day = first.day + offset;
-    const windowStart = zonedWallTimeToDate(
-      first.year,
-      first.month,
-      day,
-      startHour,
-      0,
-      timeZone,
-    );
-    if (!workingDays.includes(zonedWeekday(windowStart, timeZone))) continue;
-    sum += overlapMinutes(interval, {
-      start: windowStart,
-      end: zonedWallTimeToDate(first.year, first.month, day, endHour, 0, timeZone),
-    });
-  }
-
-  return sum;
 }
 
 /** True when `date` sits on a `granularity`-minute boundary in local time. */
@@ -302,8 +259,4 @@ export function addDays(date: Date, days: number, timeZone: string): Date {
     parts.minute,
     timeZone,
   );
-}
-
-export function hoursBetween(from: Date, to: Date): number {
-  return (to.getTime() - from.getTime()) / (60 * MINUTE_MS);
 }

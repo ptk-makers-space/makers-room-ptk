@@ -8,6 +8,7 @@ import { formatTime } from '@/lib/calendar';
 import { formatMinutes } from '@/lib/scheduling';
 import { createClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
+import { isIntelVerified } from '@/lib/verification/status';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,6 +28,7 @@ export default async function MyPrintsPage() {
   const session = await getSessionContext();
   if (!session) redirect('/login');
   if (!session.profile.phone || !session.profile.full_name) redirect('/onboarding');
+  if (!isIntelVerified(session.profile)) redirect('/verify-email');
 
   const supabase = await createClient();
   const policy = await loadPolicy(supabase);

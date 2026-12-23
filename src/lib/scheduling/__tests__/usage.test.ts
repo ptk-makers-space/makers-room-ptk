@@ -54,7 +54,7 @@ describe('computeUsage', () => {
     });
     expect(usage.activeReservations).toBe(0);
     expect(usage.workingWeekReservations).toBe(0);
-    expect(usage.monthWorkingMinutes).toBe(0);
+    expect(usage.monthFunMinutes).toBe(0);
   });
 
   // March 2026 opens on a Sunday: day 4 is a Wednesday, day 6 a Friday and
@@ -79,17 +79,35 @@ describe('computeUsage', () => {
     expect(usage.workingWeekReservations).toBe(0);
   });
 
-  it('charges only working-hours minutes to the monthly budget', () => {
+  it('charges every fun hour to the monthly budget except the night of an overnight print', () => {
     const usage = computeUsage(
       [
-        // 15:00 -> 08:00 contributes its 15:00-17:00 daytime portion only.
-        res({ id: 'evening', startsAt: at(4, 15), endsAt: at(5, 8) }),
+        // Overnight print 15:00 -> 08:00: only 15:00-17:00 is charged.
+        res({ id: 'overnight', startsAt: at(4, 15), endsAt: at(5, 8) }),
+        // Saturday daytime counts in full.
         res({ id: 'weekend', startsAt: at(7, 9), endsAt: at(7, 15) }),
         res({ id: 'daytime', startsAt: at(9, 9), endsAt: at(9, 12) }),
+        // 13:00 -> 20:00 is not an overnight print, so its evening hours count too.
+        res({ id: 'evening', startsAt: at(10, 13), endsAt: at(10, 20) }),
+      ],
+      { ...base, slotStart: at(11, 10) },
+    );
+    expect(usage.monthFunMinutes).toBe(120 + 360 + 180 + 420);
+  });
+
+  it('splits a print across the month boundary', () => {
+    const usage = computeUsage(
+      [
+        res({
+          id: 'boundary',
+          startsAt: zonedWallTimeToDate(2026, 2, 28, 20, 0, TZ),
+          endsAt: at(1, 14),
+        }),
       ],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(120 + 180);
+    // 18h with 12h at night is not an overnight print, so March pays for 00:00-14:00.
+    expect(usage.monthFunMinutes).toBe(14 * 60);
   });
 
   it('keeps the monthly budget inside the calendar month', () => {
@@ -104,7 +122,7 @@ describe('computeUsage', () => {
       ],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(180);
+    expect(usage.monthFunMinutes).toBe(180);
   });
 
   it('does not charge work prints against the working-week quota', () => {
@@ -131,7 +149,7 @@ describe('computeUsage', () => {
       ],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(0);
+    expect(usage.monthFunMinutes).toBe(0);
   });
 
   it('still counts work and urgent prints as active reservations', () => {
@@ -150,7 +168,7 @@ describe('computeUsage', () => {
       [res({ id: 'overran', priority: 'standard', overrunPenaltyMinutes: 45 })],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(45);
+    expect(usage.monthFunMinutes).toBe(45);
   });
 
   it('carries a penalty-driven deficit into the next month', () => {
@@ -162,12 +180,12 @@ describe('computeUsage', () => {
           priority: 'standard',
           startsAt: february,
           endsAt: new Date(february.getTime() + 60 * 60_000),
-          overrunPenaltyMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap + 100,
+          overrunPenaltyMinutes: DEFAULT_POLICY.monthlyFunMinutesCap + 100,
         }),
       ],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(100);
+    expect(usage.monthFunMinutes).toBe(100);
   });
 
   it('does not carry over overage that came only from prints', () => {
@@ -182,7 +200,7 @@ describe('computeUsage', () => {
       ],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(0);
+    expect(usage.monthFunMinutes).toBe(0);
   });
 
   it('charges late-cancellation penalties to the monthly budget', () => {
@@ -190,18 +208,20 @@ describe('computeUsage', () => {
       [res({ id: 'late', status: 'cancelled', cancelPenaltyMinutes: 90 })],
       { ...base, slotStart: at(10, 10) },
     );
-    expect(usage.monthWorkingMinutes).toBe(90);
+    expect(usage.monthFunMinutes).toBe(90);
   });
 
-  it('counts overnight fun prints, except ones booked in the night open window', () => {
+  it('counts every overnight fun print of the month', () => {
     const usage = computeUsage(
       [
-        res({ id: 'n1', startsAt: at(4, 20), endsAt: at(5, 6), createdAt: at(1, 10) }),
-        res({ id: 'n2', startsAt: at(6, 20), endsAt: at(7, 6), createdAt: at(6, 17) }),
-        res({ id: 'day', startsAt: at(4, 10), endsAt: at(4, 13), createdAt: at(1, 10) }),
+        res({ id: 'n1', startsAt: at(4, 20), endsAt: at(5, 6) }),
+        res({ id: 'n2', startsAt: at(6, 20), endsAt: at(7, 6) }),
+        res({ id: 'cancelled', startsAt: at(8, 20), endsAt: at(9, 6), status: 'cancelled' }),
+        res({ id: 'work', startsAt: at(9, 20), endsAt: at(10, 6), priority: 'standard' }),
+        res({ id: 'day', startsAt: at(4, 10), endsAt: at(4, 13) }),
       ],
       { ...base, slotStart: at(10, 20) },
     );
-    expect(usage.monthOvernightPrints).toBe(1);
+    expect(usage.monthOvernightPrints).toBe(2);
   });
 });

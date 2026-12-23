@@ -14,6 +14,7 @@ import { buildWeekDays, formatRangeLabel, fromDateKey, toDateKey } from '@/lib/c
 import { createClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
 import type { ReservationWithProfile } from '@/lib/supabase/types';
+import { isIntelVerified } from '@/lib/verification/status';
 
 export const dynamic = 'force-dynamic';
 
@@ -54,6 +55,7 @@ export default async function SchedulePage({
 
   // Contact details are mandatory: a failed print needs a reachable owner.
   if (!session.profile.phone || !session.profile.full_name) redirect('/onboarding');
+  if (!isIntelVerified(session.profile)) redirect('/verify-email');
 
   const supabase = await createClient();
   const policy = await loadPolicy(supabase);

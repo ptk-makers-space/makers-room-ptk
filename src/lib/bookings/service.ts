@@ -24,6 +24,7 @@ import {
   type SchedulingPolicy,
 } from '@/lib/scheduling';
 import type { UsageReservation } from '@/lib/scheduling/usage';
+import { isIntelVerified } from '@/lib/verification/status';
 
 import type { BookingInput, LateStartInput, RescheduleInput } from './schemas';
 
@@ -118,7 +119,6 @@ function toUsageReservation(row: ReservationRow): UsageReservation {
     endsAt: new Date(row.ends_at),
     status: row.status,
     priority: row.priority,
-    createdAt: new Date(row.created_at),
     cancelPenaltyMinutes: row.cancel_penalty_minutes ?? 0,
     overrunPenaltyMinutes: row.overrun_penalty_minutes ?? 0,
   };
@@ -132,6 +132,7 @@ function toMemberProfile(profile: ProfileRow): MemberProfile {
     fullName: profile.full_name,
     role: profile.role,
     isBlocked: profile.is_blocked,
+    intelVerified: isIntelVerified(profile),
   };
 }
 
@@ -281,6 +282,15 @@ export async function createReservation(
     };
   }
 
+  // Fun prints are for maker projects only; the member has to agree to that each time.
+  if (input.priority === 'fun' && input.acceptMakerNotice !== true) {
+    return {
+      ok: false,
+      decision,
+      message: 'Read and approve the notice about fun prints before booking.',
+    };
+  }
+
   const admin = createAdminClient();
   const { data, error } = await admin.rpc('book_reservation', {
     p_printer_id: input.printerId,
@@ -312,6 +322,15 @@ export async function createReservation(
   }
 
   const reservation = data as unknown as ReservationRow;
+  if (input.priority === 'fun') {
+    // Kept on record so a ban for ignoring the notice can point at the approval.
+    await admin.from('reservation_events').insert({
+      reservation_id: reservation.id,
+      actor_id: session.userId,
+      event_type: 'maker_notice_accepted',
+      payload: {},
+    });
+  }
   if (isOverride) {
     await admin.from('reservation_events').insert({
       reservation_id: reservation.id,
@@ -790,6 +809,9 @@ export async function joinReservation(
 ): Promise<{ ok: boolean; message?: string }> {
   if (session.profile.is_blocked) {
     return { ok: false, message: 'Your account is suspended. Contact a makerspace admin.' };
+  }
+  if (!isIntelVerified(session.profile)) {
+    return { ok: false, message: 'Confirm your Intel email address before joining a print.' };
   }
 
   const admin = createAdminClient();

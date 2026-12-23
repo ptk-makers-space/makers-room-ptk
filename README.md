@@ -8,7 +8,7 @@ the machines stay busy and no single person can monopolise them.
 
 - **Stack:** Next.js 15 (App Router) · TypeScript · Tailwind v4 · Supabase (Postgres + Auth) · Vercel
 - **Auth:** Google OAuth via Supabase
-- **Tests:** Vitest — 84 unit tests covering the scheduling rules
+- **Tests:** Vitest — 116 unit tests covering the scheduling rules
 - **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) — forks and pull requests welcome
 - **Licence:** [MIT](LICENSE)
 
@@ -21,15 +21,19 @@ the machines stay busy and no single person can monopolise them.
 | **Two printers** | Each booking is tied to one machine. A database exclusion constraint makes double-booking impossible, even under a race. |
 | **5-minute cleaning gap** | Consecutive prints on a machine must leave a 5-minute gap: a print ending at 12:00 frees the machine from 12:05. Times are picked on a 5-minute grid, and the gap is enforced by the same exclusion constraint. |
 | **Join me** | A booking can be opened up so other members join the same session and print their parts alongside. Joining creates no reservation, so it costs the joiner nothing from their weekly or monthly quota. |
-| **No length cap** | A print may run as long as it needs, day or night. What is rationed is *working-hours* machine time, not the length of a job. |
-| **Long prints: a suggestion, not a rule** | Prints over 5h get a nudge to start in the overnight window (17:00–08:00). Nothing blocks a long daytime print, but night hours cost no quota, so moving it there keeps your working-week print free for something else. |
+| **Intel email verification** | Members sign in with Google, then confirm an `@intel.com` address once: the app emails a 6-digit code and booking or joining a print is refused until it is entered. One Intel address backs one account, so it cannot vouch for a second sign-up. Enforced only when the deployment can send email (see *Email setup*). |
+| **Fun prints are for maker projects** | Before every *fun* booking the member must approve a Hebrew notice: the printers are for maker work (designing, problem-solving, parts you cannot buy), not toys or fidgets available online, and ignoring that can get them banned from the printer room. Each approval is recorded in `reservation_events`. |
+| **No separate length cap** | Nothing caps the length of a single print. Work prints run as long as they need; fun prints are bounded by the monthly budget and the overnight print below. |
+| **Long prints: a suggestion, not a rule** | Prints over 5h get a nudge to start in the overnight window (17:00–08:00), when the machine is free anyway. Nothing blocks a long daytime print. |
 | **Urgent work beats fun prints** | Bookings are `fun`, `standard` (work) or `urgent`. An urgent job takes over a slot held by a *fun* print, and the owner's email and phone are surfaced so they can be told. Urgent never bumps other work, and never bumps a print that has already started. |
 | **Urgent is unlimited** | There is no cap on urgent bookings. The only requirement is a one-line reason, so whoever gets bumped understands why. |
-| **Work and urgent are unlimited** | Only `fun` prints are rationed by the working-week and monthly quotas below. `standard` (work) and `urgent` prints never count against those quotas and are never blocked by them. |
-| **One daytime print per working week** | Only one *fun* print may start during working hours (08:00–17:00, Sun–Thu) in any calendar week. Nights and weekends do not count, so long jobs are pushed to the cheap capacity. |
-| **10 working hours per month** | A member may spend at most 10h of working-hours machine time per calendar month on *fun* prints. Only the part of a print that runs 08:00–17:00 on Sun–Thu is charged, so overnight and weekend prints are free. |
+| **Work and urgent are unlimited** | Only `fun` prints are rationed by the quotas below. `standard` (work) and `urgent` prints never count against those quotas and are never blocked by them. |
+| **10 hours of fun printing per month** | A member may spend at most 10h of machine time per calendar month on *fun* prints. Every hour counts: daytime, evenings and weekends. The one exception is the overnight print below, whose hours inside the night window are free. |
+| **One overnight fun print per month** | A print with at least 70% of its length inside the night window (17:00–08:00) is an overnight print, and a member may hold one per calendar month. Its night hours cost no budget; any hours outside the window do. |
+| **One daytime print per working week** | Only one *fun* print may start during working hours (08:00–17:00, Sun–Thu) in any calendar week. |
 | **Open bookings** | At most 5 upcoming bookings may be held at once, so nobody can claim a long row of slots in advance. There is no limit on how far ahead you may book. |
-| **Free slots open to everyone** | Within 24h of the start time every quota is waived — if a slot is still empty, anyone can take it. An idle printer helps nobody. |
+| **No last-minute exemption** | Every quota applies however close to its start a slot is booked. A slot that is still empty is not a reason to go past a limit. |
+| **Cancelling** | A print that has started cannot be cancelled. Cancelling a fun print within 3h of its start charges half its length to the monthly budget; earlier cancellations are free. The only way to get time back after the slot began is to report that the previous print overran into it, which charges the lost time to that print's owner instead. |
 | **Contact details** | Every member has an email and a phone number on file, shown to signed-in members so a failed or bumped print can be chased up. |
 | **Email reminders** (optional) | Reservation owners and members who joined a print receive reminders 24 hours and 1 hour before it starts. Requires a Resend account with a verified sending domain; without one the cron simply logs failures and nothing else is affected. |
 | **Add to calendar** | Right after booking, and whenever a booking's time is changed, the app offers an `.ics` download (with a 1-hour alarm) for Google/Outlook/Apple Calendar. The same link is on every upcoming or joined print on *My prints*. Needs no email provider. |
@@ -71,18 +75,12 @@ so what a member sees while picking a time is exactly what gets enforced.
 ### 1. Create the Supabase project
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. Open **SQL Editor** and run, in order:
-   - `supabase/migrations/0001_init.sql`
-   - `supabase/migrations/0002_book_reservation.sql`
-   - `supabase/migrations/0003_harden_security.sql`
-   - `supabase/migrations/0004_join_and_buffer.sql`
-   - `supabase/migrations/0005_print_reminders.sql`
-   - `supabase/migrations/0003_harden_security.sql`
-   - `supabase/migrations/0004_join_and_buffer.sql`
+2. Open **SQL Editor** and run every file in `supabase/migrations/`, in
+   numeric order.
 
    This creates the tables, row level security policies, the two printers, the
-   shared-session ("join me") table, the 5-minute cleaning gap constraint and
-   the atomic `book_reservation` function.
+   shared-session ("join me") table, the atomic `book_reservation` function and
+   the Intel email verification tables.
 
 ### 2. Turn on Google sign-in
 
@@ -120,11 +118,25 @@ update public.profiles set role = 'admin' where email = 'you@example.com';
 
 ## Access and moderation
 
-Sign-up is deliberately **open**: anyone who reaches the URL and has a Google
-account can join and book. For a small makerspace that beats maintaining an
-invite list, and it matches how the room already works.
+Anyone with a Google account can sign in and read the calendar, but booking or
+joining a print additionally requires a confirmed Intel email address. The
+member enters their `@intel.com` address, receives a 6-digit code there, and
+enters it once. Each Intel address can back only one account, which is what
+stops a second, made-up account from doubling someone's budget.
 
-The lever for abuse is reactive rather than preventative. Admins can ban a
+Verification is enforced only when the deployment can send email. Until
+`RESEND_API_KEY` and `PRINT_REMINDER_FROM` are set it stays off, and the Admin
+page shows a warning saying so, so that deploying without a mail provider does
+not lock every member out. If a member cannot receive the code, an admin can
+confirm them by hand:
+
+```sql
+update public.profiles
+   set intel_email = 'first.last@intel.com', intel_verified_at = now()
+ where email = 'them@gmail.com';
+```
+
+Beyond that the lever for abuse is reactive. Admins can ban a
 member from the **Members** section of the Admin page; this also cancels their
 upcoming prints. The equivalent SQL is:
 
@@ -136,9 +148,8 @@ A banned member can still sign in and read the calendar, but booking, moving and
 joining prints are refused, and a banner tells them to contact an admin. Lift
 the ban from the same Admin section (or set the flag back to `false`).
 
-If the workshop outgrows this, the natural next steps are restricting sign-in to
-one email domain, or adding an `approved` flag that an admin flips before a
-member's first booking.
+`npx tsx --env-file=.env.local scripts/audit-quota-abuse.mts` lists members who went past the fun budget or the
+overnight limit, and who is using the unlimited work category.
 
 ---
 
@@ -156,14 +167,19 @@ member's first booking.
 4. Deploy, then return to Supabase → **Authentication → URL Configuration** and
    add the live Vercel URL to **Site URL** and **Redirect URLs**.
 
-### Reminder email setup
+### Email setup
+
+Email is used for the Intel verification code and for print reminders.
 
 1. Create a [Resend](https://resend.com/) account, verify the sending domain,
    and create an API key.
-2. Set `RESEND_API_KEY` and `PRINT_REMINDER_FROM` in Vercel.
-3. Generate a long random `CRON_SECRET` and set it in Vercel. Vercel includes
-   it automatically in the authorization header when invoking cron routes.
-4. Apply `supabase/migrations/0005_print_reminders.sql` before the next deploy.
+2. Set `RESEND_API_KEY` and `PRINT_REMINDER_FROM` in Vercel, then redeploy.
+   Intel email verification switches on as soon as both are present; until then
+   members are not asked to verify.
+3. For reminders, generate a long random `CRON_SECRET` and set it in Vercel.
+   Vercel includes it automatically in the authorization header when invoking
+   cron routes.
+4. Apply `supabase/migrations/0006_print_reminders.sql` before the next deploy.
 
 Vercel invokes `/api/cron/print-reminders` every five minutes. The endpoint
 claims due reminders in Supabase before sending them, records failures for

@@ -46,6 +46,15 @@ export function getPrintReminderTimeZone(): string {
   return process.env.PRINT_REMINDER_TIME_ZONE?.trim() || 'Asia/Jerusalem';
 }
 
+/**
+ * True when the deployment can send email. Intel email verification is only
+ * enforced once this holds: without a mail provider nobody could receive a
+ * code, so requiring one would lock every member out of booking.
+ */
+export function isEmailConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.PRINT_REMINDER_FROM?.trim());
+}
+
 /** True when the Supabase environment is fully configured. */
 export function isSupabaseConfigured(): boolean {
   return Boolean(

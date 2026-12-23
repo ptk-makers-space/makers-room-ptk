@@ -15,8 +15,7 @@ export const DEFAULT_POLICY: SchedulingPolicy = {
   // Back-to-back bookings are allowed; admins may add a gap from the admin page.
   bufferMinutes: 0,
 
-  // Prints are never capped for length. Past this we suggest running overnight,
-  // which is also free of the daytime quotas.
+  // Prints are never capped for length. Past this we suggest running overnight.
   longPrintThresholdMinutes: 5 * 60,
 
   overnightStartHour: 17,
@@ -26,16 +25,14 @@ export const DEFAULT_POLICY: SchedulingPolicy = {
   primeTimeStartHour: 8,
   primeTimeEndHour: 17,
 
-  // Sunday .. Thursday. Friday, Saturday and every night are free capacity.
+  // Sunday .. Thursday.
   workingDays: [0, 1, 2, 3, 4],
   maxPrintsPerWorkingWeek: 1,
-  monthlyWorkingMinutesCap: 10 * 60,
+  // Fun prints: 10h a month across every hour of the week, plus one overnight
+  // print whose night hours are free. Neither limit is ever waived.
+  monthlyFunMinutesCap: 10 * 60,
+  maxOvernightPrintsPerMonth: 1,
   maxActiveReservations: 5,
-
-  openBookingHours: 24,
-
-  maxOvernightPrintsPerMonth: 2,
-  overnightOpenBookingHours: 5,
 
   lateCancelHours: 3,
   lateCancelPenaltyRatio: 0.5,

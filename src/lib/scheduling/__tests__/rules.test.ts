@@ -31,6 +31,7 @@ function makeProfile(overrides: Partial<MemberProfile> = {}): MemberProfile {
     fullName: 'Test Maker',
     role: 'member',
     isBlocked: false,
+    intelVerified: true,
     ...overrides,
   };
 }
@@ -40,7 +41,7 @@ function makeUsage(overrides: Partial<UserUsage> = {}): UserUsage {
   return {
     activeReservations: 0,
     workingWeekReservations: 0,
-    monthWorkingMinutes: 0,
+    monthFunMinutes: 0,
     monthOvernightPrints: 0,
     ...overrides,
   };
@@ -118,6 +119,20 @@ describe('contact details', () => {
   it('blocks suspended members', () => {
     const result = evaluate({}, { profile: makeProfile({ isBlocked: true }) });
     expect(codes(result)).toContain('member_blocked');
+  });
+
+  it('blocks members who have not confirmed an Intel email, whatever the print type', () => {
+    const profile = makeProfile({ intelVerified: false });
+    for (const request of [
+      { priority: 'fun' as PrintPriority },
+      { priority: 'standard' as PrintPriority },
+      { priority: 'urgent' as PrintPriority, justification: 'Deadline' },
+    ]) {
+      const result = evaluate(request, { profile });
+      expect(codes(result)).toContain('intel_email_unverified');
+      expect(result.allowed).toBe(false);
+      expect(result.overridable).toBe(false);
+    }
   });
 });
 
@@ -418,50 +433,34 @@ describe('cleaning gap between prints', () => {
   });
 });
 
-describe('the open 24h window', () => {
-  it('lets anyone take a free slot inside the window', () => {
+describe('last-minute bookings', () => {
+  // NOW is Monday 10:00, so these slots start within hours of being booked.
+  it('gives no quota waiver to a fun print booked just before it starts', () => {
     const result = evaluate(
-      { startsAt: at(2, 19), endsAt: at(2, 22) },
+      { priority: 'fun', startsAt: at(2, 11), endsAt: at(2, 14) },
       {
         usage: makeUsage({
-          workingWeekReservations: 5,
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap,
-          activeReservations: 9,
+          workingWeekReservations: 1,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap,
+          activeReservations: DEFAULT_POLICY.maxActiveReservations,
         }),
       },
     );
-    expect(result.classification.isOpenBooking).toBe(true);
+    expect(codes(result)).toEqual(
+      expect.arrayContaining(['too_many_active', 'working_week_print_cap', 'monthly_cap']),
+    );
+    expect(result.allowed).toBe(false);
+  });
+
+  it('still books a last-minute fun print that fits the budget', () => {
+    const result = evaluate({ priority: 'fun', startsAt: at(2, 11), endsAt: at(2, 14) });
     expect(result.allowed).toBe(true);
-    expect(result.warnings.map((w) => w.code)).toContain('open_booking');
+    expect(result.warnings).toEqual([]);
   });
 
   it('books any date in the future without a horizon limit', () => {
     const result = evaluate({ startsAt: at(120, 10), endsAt: at(120, 13) });
     expect(result.allowed).toBe(true);
-  });
-
-  it('still refuses a taken slot inside the 24h window', () => {
-    const result = evaluate(
-      { startsAt: at(2, 19), endsAt: at(2, 22) },
-      {
-        printerReservations: [
-          makeReservation({ startsAt: at(2, 19), endsAt: at(2, 22), priority: 'standard' }),
-        ],
-      },
-    );
-    expect(codes(result)).toContain('slot_taken');
-  });
-
-  it('still enforces the cleaning gap inside the 24h window', () => {
-    const result = evaluateWithGap(
-      { startsAt: at(2, 19), endsAt: at(2, 22) },
-      {
-        printerReservations: [
-          makeReservation({ startsAt: at(2, 15), endsAt: at(2, 19) }),
-        ],
-      },
-    );
-    expect(codes(result)).toContain('buffer_gap');
   });
 });
 
@@ -550,12 +549,12 @@ describe('working-week and monthly budgets', () => {
     expect(result.allowed).toBe(true);
   });
 
-  it('enforces the monthly working-hours cap', () => {
+  it('enforces the monthly fun budget', () => {
     const result = evaluate(
       { priority: 'fun' },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap - 60,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap - 60,
         }),
       },
     );
@@ -567,7 +566,7 @@ describe('working-week and monthly budgets', () => {
       { priority: 'standard' },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap,
         }),
       },
     );
@@ -578,7 +577,7 @@ describe('working-week and monthly budgets', () => {
       { priority: 'urgent', justification: 'Deadline' },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap,
         }),
       },
     );
@@ -591,7 +590,7 @@ describe('working-week and monthly budgets', () => {
       { priority: 'fun' },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap - 180,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap - 180,
         }),
       },
     );
@@ -599,17 +598,40 @@ describe('working-week and monthly budgets', () => {
     expect(result.allowed).toBe(true);
   });
 
-  it('charges only the daytime part of a print to the monthly budget', () => {
+  it('charges weekend hours to the monthly budget', () => {
+    // Friday 10:00 -> 13:00 used to be free capacity.
+    const friday = { priority: 'fun' as PrintPriority, startsAt: at(6, 10), endsAt: at(6, 13) };
+    expect(evaluate(friday).classification.funBudgetMinutes).toBe(180);
+
+    const result = evaluate(friday, {
+      usage: makeUsage({ monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap - 60 }),
+    });
+    expect(codes(result)).toContain('monthly_cap');
+  });
+
+  it('charges evening hours of a print that is not an overnight print', () => {
+    // 12:00 -> 22:00 is only half inside the night window, so all 10h count.
     const result = evaluate(
-      // 15:00 -> 08:00 next day: only 15:00-17:00 is working-hours time.
+      { priority: 'fun', startsAt: at(4, 12), endsAt: at(4, 22) },
+      { usage: makeUsage({ monthFunMinutes: 60 }) },
+    );
+    expect(result.classification.isOvernight).toBe(false);
+    expect(result.classification.funBudgetMinutes).toBe(600);
+    expect(codes(result)).toContain('monthly_cap');
+  });
+
+  it('charges an overnight print only for its hours outside the night window', () => {
+    const result = evaluate(
+      // 15:00 -> 08:00 next day: 15:00-17:00 is charged, the night is free.
       { priority: 'fun', startsAt: at(4, 15), endsAt: at(5, 8) },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap - 180,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap - 120,
         }),
       },
     );
-    expect(result.classification.workingDaytimeMinutes).toBe(120);
+    expect(result.classification.isOvernight).toBe(true);
+    expect(result.classification.funBudgetMinutes).toBe(120);
     expect(codes(result)).not.toContain('monthly_cap');
   });
 
@@ -618,26 +640,12 @@ describe('working-week and monthly budgets', () => {
       { priority: 'fun', startsAt: at(4, 20), endsAt: at(5, 6) },
       {
         usage: makeUsage({
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap,
+          monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap,
         }),
       },
     );
-    expect(result.classification.workingDaytimeMinutes).toBe(0);
+    expect(result.classification.funBudgetMinutes).toBe(0);
     expect(codes(result)).not.toContain('monthly_cap');
-    expect(result.allowed).toBe(true);
-  });
-
-  it('waives both budgets inside the open window', () => {
-    const result = evaluate(
-      { priority: 'fun', startsAt: at(3, 9), endsAt: at(3, 12) },
-      {
-        usage: makeUsage({
-          workingWeekReservations: 5,
-          monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap,
-        }),
-      },
-    );
-    expect(result.classification.isOpenBooking).toBe(true);
     expect(result.allowed).toBe(true);
   });
 });
@@ -645,6 +653,11 @@ describe('working-week and monthly budgets', () => {
 describe('overnight monthly cap', () => {
   const nightUsage = makeUsage({
     monthOvernightPrints: DEFAULT_POLICY.maxOvernightPrintsPerMonth,
+  });
+
+  it('allows the first overnight fun print of the month', () => {
+    const result = evaluate({ priority: 'fun', startsAt: at(4, 20), endsAt: at(5, 6) });
+    expect(result.allowed).toBe(true);
   });
 
   it('limits overnight fun prints per month', () => {
@@ -656,22 +669,13 @@ describe('overnight monthly cap', () => {
     expect(result.overridable).toBe(true);
   });
 
-  it('still applies inside the general 24h open window', () => {
-    // Starts 10h from now: inside 24h, outside the 5h night window.
+  it('does not lift for a free night slot close to the start', () => {
     const result = evaluate(
       { priority: 'fun', startsAt: at(2, 20), endsAt: at(3, 6) },
-      { usage: nightUsage },
+      { now: at(2, 19), usage: nightUsage },
     );
     expect(codes(result)).toContain('monthly_night_cap');
-  });
-
-  it('lifts for a free night slot close to the start', () => {
-    const result = evaluate(
-      { priority: 'fun', startsAt: at(2, 20), endsAt: at(3, 6) },
-      { now: at(2, 16), usage: nightUsage },
-    );
-    expect(codes(result)).not.toContain('monthly_night_cap');
-    expect(result.allowed).toBe(true);
+    expect(result.allowed).toBe(false);
   });
 
   it('does not limit overnight work prints', () => {
@@ -687,7 +691,7 @@ describe('admin overrides', () => {
   it('marks quota-only violations as overridable', () => {
     const result = evaluate(
       { priority: 'fun' },
-      { usage: makeUsage({ monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap }) },
+      { usage: makeUsage({ monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap }) },
     );
     expect(result.allowed).toBe(false);
     expect(result.overridable).toBe(true);
@@ -697,7 +701,7 @@ describe('admin overrides', () => {
     const result = evaluate(
       { priority: 'fun' },
       {
-        usage: makeUsage({ monthWorkingMinutes: DEFAULT_POLICY.monthlyWorkingMinutesCap }),
+        usage: makeUsage({ monthFunMinutes: DEFAULT_POLICY.monthlyFunMinutesCap }),
         printerReservations: [makeReservation({ priority: 'standard' })],
       },
     );

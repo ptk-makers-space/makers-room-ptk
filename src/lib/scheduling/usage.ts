@@ -1,10 +1,11 @@
 import {
+  durationMinutes,
   overnightMinutes,
   startsInWorkingDaytime,
-  workingDaytimeMinutes,
   zonedStartOfMonth,
   zonedStartOfNextMonth,
   zonedStartOfWeek,
+  type Interval,
 } from './time';
 
 import type { PrintPriority, ReservationStatus, SchedulingPolicy, UserUsage } from './types';
@@ -19,7 +20,6 @@ export interface UsageReservation {
   endsAt: Date;
   status: ReservationStatus;
   priority: PrintPriority;
-  createdAt?: Date;
   /** Minutes charged for cancelling late; only set on cancelled rows. */
   cancelPenaltyMinutes?: number;
   /** Minutes charged because this print overran into the next booking. */
@@ -37,10 +37,48 @@ function counts(reservation: UsageReservation): boolean {
   return COUNTED_STATUSES.has(reservation.status);
 }
 
+/** True when enough of the print sits inside the night window to be a night print. */
+export function isOvernightPrint(print: Interval, policy: SchedulingPolicy): boolean {
+  const total = durationMinutes(print);
+  if (total <= 0) return false;
+  const night = overnightMinutes(
+    print,
+    policy.overnightStartHour,
+    policy.overnightEndHour,
+    policy.timeZone,
+  );
+  return night / total >= policy.overnightCoverageRatio;
+}
+
+/**
+ * Minutes of a fun print charged to the monthly budget.
+ *
+ * Every minute counts, whether it falls in the day, the evening or the
+ * weekend. The single exception is an overnight print, whose minutes inside
+ * the night window are free. `within` limits the charge to part of the print,
+ * e.g. the calendar month being totalled.
+ */
+export function funBudgetMinutes(
+  print: Interval,
+  policy: SchedulingPolicy,
+  within: Interval = print,
+): number {
+  const start = new Date(Math.max(print.start.getTime(), within.start.getTime()));
+  const end = new Date(Math.min(print.end.getTime(), within.end.getTime()));
+  if (end.getTime() <= start.getTime()) return 0;
+
+  const charged = { start, end };
+  if (!isOvernightPrint(print, policy)) return durationMinutes(charged);
+  return (
+    durationMinutes(charged) -
+    overnightMinutes(charged, policy.overnightStartHour, policy.overnightEndHour, policy.timeZone)
+  );
+}
+
 /**
  * Daytime prints the member already holds in the Sun-Saturday calendar week
- * containing `slotStart`. Nights and weekends are excluded, so only prints
- * starting in working hours on a working day are counted.
+ * containing `slotStart`: only prints starting in working hours on a working
+ * day are counted.
  */
 function workingWeekReservations(
   reservations: UsageReservation[],
@@ -64,36 +102,26 @@ function workingWeekReservations(
 }
 
 /**
- * Working-hours minutes the member has already booked inside the calendar
- * month containing `slotStart`. Only the daytime-on-a-working-day portion of
- * each print is charged to the monthly budget.
+ * Fun-print minutes the member has already booked inside the calendar month
+ * containing `slotStart`. A print spanning the month boundary only spends the
+ * budget of the month each part actually runs in.
  */
-function monthWorkingMinutes(
+function monthFunMinutes(
   reservations: UsageReservation[],
   slotStart: Date,
   policy: SchedulingPolicy,
 ): number {
-  const monthStart = zonedStartOfMonth(slotStart, policy.timeZone);
-  const monthEnd = zonedStartOfNextMonth(slotStart, policy.timeZone);
+  const month = {
+    start: zonedStartOfMonth(slotStart, policy.timeZone),
+    end: zonedStartOfNextMonth(slotStart, policy.timeZone),
+  };
 
-  return reservations.reduce((sum, reservation) => {
-    // Clip to the month so a print spanning the boundary only spends the
-    // budget of the month it actually runs in.
-    const start = new Date(Math.max(reservation.startsAt.getTime(), monthStart.getTime()));
-    const end = new Date(Math.min(reservation.endsAt.getTime(), monthEnd.getTime()));
-    if (end.getTime() <= start.getTime()) return sum;
-
-    return (
+  return reservations.reduce(
+    (sum, reservation) =>
       sum +
-      workingDaytimeMinutes(
-        { start, end },
-        policy.primeTimeStartHour,
-        policy.primeTimeEndHour,
-        policy.workingDays,
-        policy.timeZone,
-      )
-    );
-  }, 0);
+      funBudgetMinutes({ start: reservation.startsAt, end: reservation.endsAt }, policy, month),
+    0,
+  );
 }
 
 /** Late-cancellation and overrun penalties charged to the month containing `slotStart`. */
@@ -115,7 +143,7 @@ function monthPenaltyMinutes(
 
 /**
  * Budget the member went into minus last month because of penalties. Only the
- * penalty-driven part carries over, so legitimate open-slot use never does.
+ * penalty-driven part carries over, never overage that came from prints alone.
  */
 function carriedDeficitMinutes(
   quotaRelevant: UsageReservation[],
@@ -126,14 +154,11 @@ function carriedDeficitMinutes(
   const lastMonth = new Date(zonedStartOfMonth(slotStart, policy.timeZone).getTime() - DAY_MS);
   const penalties = monthPenaltyMinutes(all, lastMonth, policy);
   if (penalties === 0) return 0;
-  const used = monthWorkingMinutes(quotaRelevant, lastMonth, policy) + penalties;
-  return Math.min(penalties, Math.max(0, used - policy.monthlyWorkingMinutesCap));
+  const used = monthFunMinutes(quotaRelevant, lastMonth, policy) + penalties;
+  return Math.min(penalties, Math.max(0, used - policy.monthlyFunMinutesCap));
 }
 
-/**
- * Overnight prints starting in the month containing `slotStart`. Ones booked
- * inside the overnight open window were free and are not counted.
- */
+/** Overnight prints starting in the month containing `slotStart`. */
 function monthOvernightPrints(
   reservations: UsageReservation[],
   slotStart: Date,
@@ -141,22 +166,11 @@ function monthOvernightPrints(
 ): number {
   const monthStart = zonedStartOfMonth(slotStart, policy.timeZone).getTime();
   const monthEnd = zonedStartOfNextMonth(slotStart, policy.timeZone).getTime();
-  const openMs = policy.overnightOpenBookingHours * 60 * 60 * 1000;
 
   return reservations.filter((reservation) => {
     const start = reservation.startsAt.getTime();
     if (start < monthStart || start >= monthEnd) return false;
-    if (reservation.createdAt && start - reservation.createdAt.getTime() <= openMs) return false;
-
-    const total = (reservation.endsAt.getTime() - start) / 60_000;
-    if (total <= 0) return false;
-    const night = overnightMinutes(
-      { start: reservation.startsAt, end: reservation.endsAt },
-      policy.overnightStartHour,
-      policy.overnightEndHour,
-      policy.timeZone,
-    );
-    return night / total >= policy.overnightCoverageRatio;
+    return isOvernightPrint({ start: reservation.startsAt, end: reservation.endsAt }, policy);
   }).length;
 }
 
@@ -180,8 +194,8 @@ export function computeUsage(
     (r) => counts(r) && r.id !== excludeReservationId,
   );
 
-  // Work and urgent prints are unlimited and never touch the working-hours
-  // quotas: only fun prints are charged against the weekly and monthly caps.
+  // Work and urgent prints are unlimited and never touch the quotas: only fun
+  // prints are charged against the weekly, monthly and overnight caps.
   const quotaRelevant = relevant.filter((r) => r.priority === 'fun');
 
   return {
@@ -191,8 +205,8 @@ export function computeUsage(
         r.endsAt.getTime() > now.getTime(),
     ).length,
     workingWeekReservations: workingWeekReservations(quotaRelevant, slotStart, policy),
-    monthWorkingMinutes:
-      monthWorkingMinutes(quotaRelevant, slotStart, policy) +
+    monthFunMinutes:
+      monthFunMinutes(quotaRelevant, slotStart, policy) +
       monthPenaltyMinutes(reservations, slotStart, policy) +
       carriedDeficitMinutes(quotaRelevant, reservations, slotStart, policy),
     monthOvernightPrints: monthOvernightPrints(quotaRelevant, slotStart, policy),

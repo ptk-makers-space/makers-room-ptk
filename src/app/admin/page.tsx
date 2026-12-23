@@ -9,6 +9,7 @@ import { buildViewerSummary, usageHistoryRange } from '@/lib/bookings/viewer';
 import { getSessionContext, loadPolicy, loadPrinters } from '@/lib/bookings/service';
 import { createClient } from '@/lib/supabase/server';
 import { isSupabaseConfigured } from '@/lib/supabase/env';
+import { isIntelVerificationEnforced } from '@/lib/verification/status';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,11 +36,12 @@ export default async function AdminPage() {
       .lte('starts_at', history.to.toISOString()),
     supabase
       .from('profiles')
-      .select('id, full_name, email, role, is_blocked')
+      .select('id, full_name, email, role, is_blocked, intel_email')
       .order('full_name', { ascending: true }),
   ]);
 
   const viewer = buildViewerSummary(session.profile, myReservations ?? [], policy);
+  const verificationEnforced = isIntelVerificationEnforced();
 
   return (
     <div className="min-h-dvh">
@@ -52,6 +54,16 @@ export default async function AdminPage() {
             To move someone&apos;s print, open it on the schedule and choose “Change time”.
           </p>
         </div>
+
+        {verificationEnforced ? null : (
+          <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+            <strong>Intel email verification is off.</strong> This deployment cannot send
+            email, so members are not asked to confirm an Intel address. Set{' '}
+            <code className="font-mono">RESEND_API_KEY</code> and{' '}
+            <code className="font-mono">PRINT_REMINDER_FROM</code> and redeploy to switch it
+            on.
+          </p>
+        )}
 
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="mb-4 text-base font-semibold text-slate-900">Printers</h2>
@@ -82,6 +94,7 @@ export default async function AdminPage() {
               email: member.email,
               role: member.role,
               isBlocked: member.is_blocked,
+              intelEmail: member.intel_email,
             }))}
           />
         </section>
