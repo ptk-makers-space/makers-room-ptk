@@ -30,6 +30,8 @@ export type Database = {
           role: MemberRoleDb;
           is_blocked: boolean;
           color_index: number;
+          intel_email: string | null;
+          intel_verified_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -42,6 +44,8 @@ export type Database = {
           role?: MemberRoleDb;
           is_blocked?: boolean;
           color_index?: number;
+          intel_email?: string | null;
+          intel_verified_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -54,10 +58,53 @@ export type Database = {
           role?: MemberRoleDb;
           is_blocked?: boolean;
           color_index?: number;
+          intel_email?: string | null;
+          intel_verified_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
         Relationships: [];
+      };
+      intel_email_verifications: {
+        Row: {
+          user_id: string;
+          email: string;
+          code_hash: string;
+          expires_at: string;
+          attempts: number;
+          send_count: number;
+          send_window_started_at: string;
+          last_sent_at: string;
+        };
+        Insert: {
+          user_id: string;
+          email: string;
+          code_hash: string;
+          expires_at: string;
+          attempts?: number;
+          send_count?: number;
+          send_window_started_at?: string;
+          last_sent_at?: string;
+        };
+        Update: {
+          user_id?: string;
+          email?: string;
+          code_hash?: string;
+          expires_at?: string;
+          attempts?: number;
+          send_count?: number;
+          send_window_started_at?: string;
+          last_sent_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: 'intel_email_verifications_user_id_fkey';
+            columns: ['user_id'];
+            isOneToOne: true;
+            referencedRelation: 'profiles';
+            referencedColumns: ['id'];
+          },
+        ];
       };
       printers: {
         Row: {

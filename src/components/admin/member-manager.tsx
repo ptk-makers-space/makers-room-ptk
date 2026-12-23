@@ -9,6 +9,8 @@ export interface AdminMember {
   email: string;
   role: 'member' | 'admin';
   isBlocked: boolean;
+  /** Intel address the member confirmed, or null while unverified. */
+  intelEmail: string | null;
 }
 
 export function MemberManager({
@@ -25,7 +27,8 @@ export function MemberManager({
       member.isBlocked ||
       (needle !== '' &&
         (member.name.toLowerCase().includes(needle) ||
-          member.email.toLowerCase().includes(needle))),
+          member.email.toLowerCase().includes(needle) ||
+          (member.intelEmail ?? '').includes(needle))),
   );
 
   return (
@@ -109,7 +112,10 @@ function MemberRow({ member, isSelf }: { member: AdminMember; isSelf: boolean })
             </span>
           ) : null}
         </div>
-        <p className="truncate text-xs text-slate-500">{member.email}</p>
+        <p className="truncate text-xs text-slate-500">
+          {member.email} ·{' '}
+          {member.intelEmail ? `Intel: ${member.intelEmail}` : 'Intel email not confirmed'}
+        </p>
         {error ? <p className="mt-1 text-xs text-rose-600">{error}</p> : null}
       </div>
       {isSelf || (member.role === 'admin' && !member.isBlocked) ? null : (

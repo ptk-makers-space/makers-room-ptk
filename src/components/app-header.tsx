@@ -62,7 +62,7 @@ export function AppHeader({
             className={`flex flex-col gap-1 rounded-lg border px-3 py-1.5 ${tone.box}`}
           >
             <span className="flex items-baseline gap-2 text-xs">
-              <span>☀️ Daytime budget</span>
+              <span>Fun budget</span>
               <span className="text-sm font-semibold">
                 {budget.remainingMinutes < 0
                   ? `${formatMinutes(-budget.remainingMinutes)} in minus`

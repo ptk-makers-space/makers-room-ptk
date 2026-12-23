@@ -37,33 +37,28 @@ export interface SchedulingPolicy {
   /** Fraction of a print that must fall inside the overnight window. */
   overnightCoverageRatio: number;
 
-  /** Prime time (daytime) window used for the working-hours quotas. */
+  /** Prime time (daytime) window used for the working-week print cap. */
   primeTimeStartHour: number;
   primeTimeEndHour: number;
 
   /**
    * Local days that count as working days (0 = Sunday .. 6 = Saturday).
-   * Only prints that run during working hours on these days count towards the
-   * working-week and monthly caps; nights and weekends are free capacity.
+   * A fun print starting in working hours on one of them uses the weekly cap.
    */
   workingDays: number[];
-  /** Max daytime prints a member may hold in one Sun-Thu working week. */
+  /** Max daytime fun prints a member may hold in one Sun-Thu working week. */
   maxPrintsPerWorkingWeek: number;
-  /** Cap on daytime working-hours minutes within a calendar month. */
-  monthlyWorkingMinutesCap: number;
+  /**
+   * Cap on fun-print minutes within a calendar month. Every minute counts —
+   * day, evening or weekend — except the night-window hours of an overnight
+   * print. No booking is ever exempt, however close to its start.
+   */
+  monthlyFunMinutesCap: number;
   /** Cap on simultaneously held future reservations. */
   maxActiveReservations: number;
 
-  /**
-   * Inside this many hours before start, any free slot is open to anyone:
-   * quota limits are waived so slots never go to waste.
-   */
-  openBookingHours: number;
-
-  /** Max overnight fun prints a member may book per calendar month. */
+  /** Max overnight fun prints a member may hold per calendar month. Never waived. */
   maxOvernightPrintsPerMonth: number;
-  /** Inside this many hours before start, a free overnight slot skips the night cap. */
-  overnightOpenBookingHours: number;
 
   /** Cancelling this close to the start charges part of the slot to the monthly budget. */
   lateCancelHours: number;
@@ -96,8 +91,8 @@ export interface UserUsage {
   activeReservations: number;
   /** Daytime prints already held in the Sun-Thu week containing the slot. */
   workingWeekReservations: number;
-  /** Daytime working-hours minutes used in the calendar month of the slot. */
-  monthWorkingMinutes: number;
+  /** Fun-print minutes, plus penalties, charged in the calendar month of the slot. */
+  monthFunMinutes: number;
   /** Overnight fun prints held in the calendar month of the slot. */
   monthOvernightPrints: number;
 }
@@ -109,6 +104,8 @@ export interface MemberProfile {
   fullName: string | null;
   role: 'member' | 'admin';
   isBlocked: boolean;
+  /** False while the member still has to confirm an Intel email address. */
+  intelVerified: boolean;
 }
 
 export interface BookingRequest {
@@ -149,14 +146,10 @@ export interface SlotClassification {
   isOvernight: boolean;
   isLongPrint: boolean;
   isPrimeTime: boolean;
-  /** Minutes of the slot that fall in working hours on a working day. */
-  workingDaytimeMinutes: number;
+  /** Minutes this slot would take from the monthly budget if booked as a fun print. */
+  funBudgetMinutes: number;
   /** True when the slot starts in working hours on a working day. */
   isWorkingDaytime: boolean;
-  /** Hours from `now` until the slot starts. */
-  leadTimeHours: number;
-  /** True when the slot is inside the open (free-for-all) window. */
-  isOpenBooking: boolean;
 }
 
 export interface BookingDecision {

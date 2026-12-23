@@ -51,7 +51,6 @@ const toUsage = (r: Row): UsageReservation => {
     endsAt: new Date(r.ends_at),
     status: ranThenCancelled ? 'completed' : r.status,
     priority: r.priority,
-    createdAt: new Date(r.created_at),
     cancelPenaltyMinutes: r.cancel_penalty_minutes ?? 0,
     overrunPenaltyMinutes: r.overrun_penalty_minutes ?? 0,
   };
@@ -75,30 +74,23 @@ for (const [userId, list] of byUser) {
   for (const r of upcoming) {
     const startsAt = new Date(r.starts_at);
     const endsAt = new Date(r.ends_at);
-    const bookedAt = new Date(r.created_at);
-    const slot = classifySlot({ startsAt, endsAt }, policy, bookedAt);
-    const usage = computeUsage(kept, { now: bookedAt, slotStart: startsAt, policy });
+    const slot = classifySlot({ startsAt, endsAt }, policy);
+    const usage = computeUsage(kept, { now, slotStart: startsAt, policy });
     const reasons: string[] = [];
 
-    if (!slot.isOpenBooking) {
-      if (slot.isWorkingDaytime && usage.workingWeekReservations >= policy.maxPrintsPerWorkingWeek) {
-        reasons.push(`weekly daytime cap (${usage.workingWeekReservations}/${policy.maxPrintsPerWorkingWeek} already)`);
-      }
-      if (
-        slot.workingDaytimeMinutes > 0 &&
-        usage.monthWorkingMinutes + slot.workingDaytimeMinutes > policy.monthlyWorkingMinutesCap
-      ) {
-        reasons.push(
-          `monthly cap (${formatMinutes(usage.monthWorkingMinutes)} used + ${formatMinutes(slot.workingDaytimeMinutes)} > ${formatMinutes(policy.monthlyWorkingMinutesCap)})`,
-        );
-      }
+    if (slot.isOvernight && usage.monthOvernightPrints >= policy.maxOvernightPrintsPerMonth) {
+      reasons.push(`night cap (${usage.monthOvernightPrints}/${policy.maxOvernightPrintsPerMonth} already)`);
+    }
+    if (slot.isWorkingDaytime && usage.workingWeekReservations >= policy.maxPrintsPerWorkingWeek) {
+      reasons.push(`weekly daytime cap (${usage.workingWeekReservations}/${policy.maxPrintsPerWorkingWeek} already)`);
     }
     if (
-      slot.isOvernight &&
-      slot.leadTimeHours > policy.overnightOpenBookingHours &&
-      usage.monthOvernightPrints >= policy.maxOvernightPrintsPerMonth
+      slot.funBudgetMinutes > 0 &&
+      usage.monthFunMinutes + slot.funBudgetMinutes > policy.monthlyFunMinutesCap
     ) {
-      reasons.push(`night cap (${usage.monthOvernightPrints}/${policy.maxOvernightPrintsPerMonth} already)`);
+      reasons.push(
+        `monthly budget (${formatMinutes(usage.monthFunMinutes)} used + ${formatMinutes(slot.funBudgetMinutes)} > ${formatMinutes(policy.monthlyFunMinutesCap)})`,
+      );
     }
 
     if (reasons.length > 0) toCancel.push({ row: r, reasons });

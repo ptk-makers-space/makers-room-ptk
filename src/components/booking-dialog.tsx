@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
 import {
@@ -70,6 +71,8 @@ export function BookingDialog({
   const [notes, setNotes] = useState('');
   const [justification, setJustification] = useState('');
   const [allowsJoiners, setAllowsJoiners] = useState(false);
+  /** Fun prints need the maker-projects notice approved before every booking. */
+  const [acceptedMakerNotice, setAcceptedMakerNotice] = useState(false);
 
   const [decision, setDecision] = useState<BookingDecision | null>(null);
   const [isChecking, setIsChecking] = useState(false);
@@ -96,6 +99,7 @@ export function BookingDialog({
     setServerError(null);
     setDecision(null);
     setAllowsJoiners(false);
+    setAcceptedMakerNotice(false);
     setBooked(null);
   }, [open, initial.printerId, initial.dateKey, initial.startTime]);
 
@@ -117,7 +121,7 @@ export function BookingDialog({
   // Local preview so the overnight/duration rules show up instantly, before
   // the server round-trip confirms quotas and conflicts.
   const localClassification = useMemo(
-    () => (range ? classifySlot({ startsAt: range.start, endsAt: range.end }, policy, new Date()) : null),
+    () => (range ? classifySlot({ startsAt: range.start, endsAt: range.end }, policy) : null),
     [range, policy],
   );
 
@@ -151,21 +155,17 @@ export function BookingDialog({
   // How much of this month's fun budget the slot would spend.
   const budgetPreview = useMemo(() => {
     if (!decision || !localClassification) return null;
-    const cap = policy.monthlyWorkingMinutesCap;
-    const before = cap - decision.usage.monthWorkingMinutes;
+    const cap = policy.monthlyFunMinutesCap;
+    const before = cap - decision.usage.monthFunMinutes;
     const isFun = priority === 'fun';
-    const charged = isFun ? localClassification.workingDaytimeMinutes : 0;
-    const usesNight =
-      isFun &&
-      localClassification.isOvernight &&
-      localClassification.leadTimeHours > policy.overnightOpenBookingHours;
+    const charged = isFun ? localClassification.funBudgetMinutes : 0;
     return {
       cap,
       before,
       after: before - charged,
       isFun,
       nightsBefore: policy.maxOvernightPrintsPerMonth - decision.usage.monthOvernightPrints,
-      usesNight,
+      usesNight: isFun && localClassification.isOvernight,
     };
   }, [decision, localClassification, priority, policy]);
 
@@ -220,7 +220,11 @@ export function BookingDialog({
       const response = await fetch('/api/reservations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payload, approveRuleOverride: approvedOverride }),
+        body: JSON.stringify({
+          ...payload,
+          approveRuleOverride: approvedOverride,
+          acceptMakerNotice: acceptedMakerNotice,
+        }),
       });
       const body = await response.json();
       if (!response.ok) {
@@ -251,7 +255,7 @@ export function BookingDialog({
     } finally {
       setIsSaving(false);
     }
-  }, [payload, approvedOverride, printers, router]);
+  }, [payload, approvedOverride, acceptedMakerNotice, printers, router]);
 
   if (!open) return null;
 
@@ -319,6 +323,7 @@ export function BookingDialog({
     !isSaving &&
     !isChecking &&
     Boolean(title.trim()) &&
+    (priority !== 'fun' || acceptedMakerNotice) &&
     (decision?.allowed === true || (canOverride && approvedOverride));
 
   return (
@@ -379,6 +384,34 @@ export function BookingDialog({
               </select>
             </Field>
           </div>
+
+          {priority === 'fun' ? (
+            <div
+              dir="rtl"
+              lang="he"
+              className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm leading-relaxed text-amber-900"
+            >
+              <p className="font-semibold">⚠️ הדפסות אישיות: רק פרויקטים של מייקרים</p>
+              <p>
+                בגלל מחסור במשאבים ועומס גבוה של משתמשים שמדפיסים צעצועים, פידג&apos;טים
+                ודברים דומים שאפשר פשוט לקנות אונליין, השימוש במדפסות מוגבל מעכשיו להדפסות
+                בקטגוריית &quot;מייקר&quot; בלבד: תכנון ועיצוב עצמי, חשיבה ופתרון בעיות, או
+                חלק שאי אפשר לקנות במקום אחר.
+              </p>
+              <p className="font-medium">
+                מי שלא יפעל לפי הכלל הזה עלול להיחסם מחדר המדפסות.
+              </p>
+              <label className="flex items-start gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  checked={acceptedMakerNotice}
+                  onChange={(event) => setAcceptedMakerNotice(event.target.checked)}
+                  className="mt-1 h-4 w-4 rounded border-amber-400"
+                />
+                <span className="font-medium">קראתי, וההדפסה הזו עומדת בכלל.</span>
+              </label>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-3 gap-3">
             <Field label="Date">
@@ -463,14 +496,13 @@ export function BookingDialog({
                 {localClassification.isOvernight ? '🌙 Overnight' : '☀️ Daytime'}
               </Chip>
               {localClassification.isLongPrint ? <Chip>Long print</Chip> : null}
-              {localClassification.isOpenBooking ? <Chip>Open slot</Chip> : null}
             </div>
           ) : null}
 
           {budgetPreview ? (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-slate-600">☀️ Daytime budget now</span>
+                <span className="text-slate-600">Fun budget now</span>
                 <span>
                   <strong className={budgetPreview.before < 0 ? 'text-rose-700' : 'text-slate-900'}>
                     {formatMinutes(budgetPreview.before)}
@@ -513,7 +545,7 @@ export function BookingDialog({
                     >
                       {budgetPreview.usesNight
                         ? Math.max(budgetPreview.nightsBefore - 1, 0)
-                        : `${Math.max(budgetPreview.nightsBefore, 0)} (free night slot)`}
+                        : Math.max(budgetPreview.nightsBefore, 0)}
                     </strong>
                     <span className="text-slate-500"> of {policy.maxOvernightPrintsPerMonth}</span>
                   </span>
@@ -543,7 +575,17 @@ export function BookingDialog({
           ) : blockers.length > 0 ? (
             <ul className="space-y-2 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
               {blockers.map((violation) => (
-                <li key={violation.code}>{violation.message}</li>
+                <li key={violation.code}>
+                  {violation.message}
+                  {violation.code === 'intel_email_unverified' ? (
+                    <>
+                      {' '}
+                      <Link href="/verify-email" className="font-medium underline">
+                        Confirm it now
+                      </Link>
+                    </>
+                  ) : null}
+                </li>
               ))}
             </ul>
           ) : null}

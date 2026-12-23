@@ -20,6 +20,8 @@ export const bookingInputSchema = z
     reservationId: z.string().uuid().optional().nullable(),
     /** Admin confirmed they are knowingly breaking a quota rule. */
     approveRuleOverride: z.boolean().optional(),
+    /** Member approved the notice that fun prints are for maker projects only. */
+    acceptMakerNotice: z.boolean().optional(),
   })
   .refine((value) => new Date(value.endsAt) > new Date(value.startsAt), {
     message: 'The end time must be after the start time.',
@@ -53,15 +55,13 @@ export const policyInputSchema = z
     overnightEndHour: z.number().int().min(0).max(23),
     primeTimeStartHour: z.number().int().min(0).max(23),
     primeTimeEndHour: z.number().int().min(1).max(24),
-    openBookingHours: z.number().int().min(1).max(168),
     bufferMinutes: z.number().int().min(0).max(120),
     slotGranularityMinutes: z.number().int().min(1).max(60),
     minReservationMinutes: z.number().int().min(5).max(24 * 60),
     maxPrintsPerWorkingWeek: z.number().int().min(0).max(20),
-    monthlyWorkingMinutesCap: z.number().int().min(0).max(200 * 60),
+    monthlyFunMinutesCap: z.number().int().min(0).max(200 * 60),
     maxActiveReservations: z.number().int().min(1).max(50),
     maxOvernightPrintsPerMonth: z.number().int().min(0).max(31),
-    overnightOpenBookingHours: z.number().int().min(0).max(168),
     lateCancelHours: z.number().int().min(0).max(168),
     workingDays: z.array(z.number().int().min(0).max(6)).max(7),
   })
