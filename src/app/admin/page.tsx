@@ -59,8 +59,8 @@ export default async function AdminPage() {
           <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
             <strong>Intel email verification is off.</strong> This deployment cannot send
             email, so members are not asked to confirm an Intel address. Set{' '}
-            <code className="font-mono">RESEND_API_KEY</code> and{' '}
-            <code className="font-mono">PRINT_REMINDER_FROM</code> and redeploy to switch it
+            <code className="font-mono">GMAIL_USER</code> and{' '}
+            <code className="font-mono">GMAIL_APP_PASSWORD</code> and redeploy to switch it
             on.
           </p>
         )}
