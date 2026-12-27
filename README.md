@@ -21,7 +21,7 @@ the machines stay busy and no single person can monopolise them.
 | **Two printers** | Each booking is tied to one machine. A database exclusion constraint makes double-booking impossible, even under a race. |
 | **5-minute cleaning gap** | Consecutive prints on a machine must leave a 5-minute gap: a print ending at 12:00 frees the machine from 12:05. Times are picked on a 5-minute grid, and the gap is enforced by the same exclusion constraint. |
 | **Join me** | A booking can be opened up so other members join the same session and print their parts alongside. Joining creates no reservation, so it costs the joiner nothing from their weekly or monthly quota. |
-| **Intel email verification** | Members sign in with Google, then confirm an `@intel.com` address once: the app emails a 6-digit code and booking or joining a print is refused until it is entered. One Intel address backs one account, so it cannot vouch for a second sign-up. Enforced only when the deployment can send email (see *Email setup*). |
+| **Intel email verification** | Members sign in with Google, then confirm an `@intel.com` address once: the app emails a 6-digit code and booking or joining a print is refused until it is entered. One Intel address backs one account, so it cannot vouch for a second sign-up. Enforced only when the deployment can send email (see *Intel verification email setup*). |
 | **Fun prints are for maker projects** | Before every *fun* booking the member must approve a Hebrew notice: the printers are for maker work (designing, problem-solving, parts you cannot buy), not toys or fidgets available online, and ignoring that can get them banned from the printer room. Each approval is recorded in `reservation_events`. |
 | **No separate length cap** | Nothing caps the length of a single print. Work prints run as long as they need; fun prints are bounded by the monthly budget and the overnight print below. |
 | **Long prints: a suggestion, not a rule** | Prints over 5h get a nudge to start in the overnight window (17:00–08:00), when the machine is free anyway. Nothing blocks a long daytime print. |
@@ -125,8 +125,8 @@ enters it once. Each Intel address can back only one account, which is what
 stops a second, made-up account from doubling someone's budget.
 
 Verification is enforced only when the deployment can send email. Until
-`RESEND_API_KEY` and `PRINT_REMINDER_FROM` are set it stays off, and the Admin
-page shows a warning saying so, so that deploying without a mail provider does
+`GMAIL_USER` and `GMAIL_APP_PASSWORD` are set it stays off, and the Admin
+page shows a warning saying so, so that deploying without a sending mailbox does
 not lock every member out. If a member cannot receive the code, an admin can
 confirm them by hand:
 
@@ -167,18 +167,27 @@ overnight limit, and who is using the unlimited work category.
 4. Deploy, then return to Supabase → **Authentication → URL Configuration** and
    add the live Vercel URL to **Site URL** and **Redirect URLs**.
 
-### Email setup
+### Intel verification email setup
 
-Email is used for the Intel verification code and for print reminders.
+Verification codes are sent through a Gmail account over SMTP, so no sending
+domain is needed.
+
+1. Turn on 2-Step Verification for the Google account that will send the codes.
+2. Create an app password at <https://myaccount.google.com/apppasswords>.
+3. Set `GMAIL_USER` (the Gmail address) and `GMAIL_APP_PASSWORD` in Vercel,
+   then redeploy. Verification switches on as soon as both are present; until
+   then members are not asked to verify.
+
+Sent codes also land in that account's Sent folder, so use a mailbox only
+admins can open.
+
+### Reminder email setup
 
 1. Create a [Resend](https://resend.com/) account, verify the sending domain,
    and create an API key.
-2. Set `RESEND_API_KEY` and `PRINT_REMINDER_FROM` in Vercel, then redeploy.
-   Intel email verification switches on as soon as both are present; until then
-   members are not asked to verify.
-3. For reminders, generate a long random `CRON_SECRET` and set it in Vercel.
-   Vercel includes it automatically in the authorization header when invoking
-   cron routes.
+2. Set `RESEND_API_KEY` and `PRINT_REMINDER_FROM` in Vercel.
+3. Generate a long random `CRON_SECRET` and set it in Vercel. Vercel includes
+   it automatically in the authorization header when invoking cron routes.
 4. Apply `supabase/migrations/0006_print_reminders.sql` before the next deploy.
 
 Vercel invokes `/api/cron/print-reminders` every five minutes. The endpoint

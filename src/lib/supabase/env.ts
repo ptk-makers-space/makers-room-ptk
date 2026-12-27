@@ -46,13 +46,24 @@ export function getPrintReminderTimeZone(): string {
   return process.env.PRINT_REMINDER_TIME_ZONE?.trim() || 'Asia/Jerusalem';
 }
 
+/** Gmail account the Intel verification codes are sent from. */
+export function getGmailUser(): string {
+  return required('GMAIL_USER', process.env.GMAIL_USER).trim();
+}
+
+/** App password for that account. Google shows it in groups of four, so spaces are dropped. */
+export function getGmailAppPassword(): string {
+  return required('GMAIL_APP_PASSWORD', process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '');
+}
+
 /**
- * True when the deployment can send email. Intel email verification is only
- * enforced once this holds: without a mail provider nobody could receive a
- * code, so requiring one would lock every member out of booking.
+ * True when the deployment can email verification codes. Intel email
+ * verification is only enforced once this holds: without a mailbox to send
+ * from nobody could receive a code, so requiring one would lock every member
+ * out of booking.
  */
-export function isEmailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.PRINT_REMINDER_FROM?.trim());
+export function isVerificationEmailConfigured(): boolean {
+  return Boolean(process.env.GMAIL_USER?.trim() && process.env.GMAIL_APP_PASSWORD?.trim());
 }
 
 /** True when the Supabase environment is fully configured. */
